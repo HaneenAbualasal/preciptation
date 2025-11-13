@@ -1,0 +1,71 @@
+import xarray as xr
+import pandas as pd
+
+# ========= 1) إحداثيات المحطات =========
+stations = {
+    "Yazd_e_Now": {"lat": 31.523333, "lon": 47.926944},
+    "Hamedieh":   {"lat": 31.483333, "lon": 48.433333},
+    "Amara":      {"lat": 31.85,     "lon": 47.16},  # تقريبية من UTM، كافية لدقة CMIP6
+}
+
+# ========= 2) روابط CMIP6 historical (حولي fileServer -> dodsC) =========
+historical_urls = [
+    "http://esgf3.dkrz.de/thredds/dodsC/cmip6/CMIP/MPI-M/MPI-ESM1-2-LR/historical/r1i1p1f1/Amon/pr/gn/v20190710/pr_Amon_MPI-ESM1-2-LR_historical_r1i1p1f1_gn_185001-186912.nc",
+    "http://esgf3.dkrz.de/thredds/dodsC/cmip6/CMIP/MPI-M/MPI-ESM1-2-LR/historical/r1i1p1f1/Amon/pr/gn/v20190710/pr_Amon_MPI-ESM1-2-LR_historical_r1i1p1f1_gn_187001-188912.nc",
+    "http://esgf3.dkrz.de/thredds/dodsC/cmip6/CMIP/MPI-M/MPI-ESM1-2-LR/historical/r1i1p1f1/Amon/pr/gn/v20190710/pr_Amon_MPI-ESM1-2-LR_historical_r1i1p1f1_gn_189001-190912.nc",
+    "http://esgf3.dkrz.de/thredds/dodsC/cmip6/CMIP/MPI-M/MPI-ESM1-2-LR/historical/r1i1p1f1/Amon/pr/gn/v20190710/pr_Amon_MPI-ESM1-2-LR_historical_r1i1p1f1_gn_191001-192912.nc",
+    "http://esgf3.dkrz.de/thredds/dodsC/cmip6/CMIP/MPI-M/MPI-ESM1-2-LR/historical/r1i1p1f1/Amon/pr/gn/v20190710/pr_Amon_MPI-ESM1-2-LR_historical_r1i1p1f1_gn_193001-194912.nc",
+    "http://esgf3.dkrz.de/thredds/dodsC/cmip6/CMIP/MPI-M/MPI-ESM1-2-LR/historical/r1i1p1f1/Amon/pr/gn/v20190710/pr_Amon_MPI-ESM1-2-LR_historical_r1i1p1f1_gn_195001-196912.nc",
+    "http://esgf3.dkrz.de/thredds/dodsC/cmip6/CMIP/MPI-M/MPI-ESM1-2-LR/historical/r1i1p1f1/Amon/pr/gn/v20190710/pr_Amon_MPI-ESM1-2-LR_historical_r1i1p1f1_gn_197001-198912.nc",
+    "http://esgf3.dkrz.de/thredds/dodsC/cmip6/CMIP/MPI-M/MPI-ESM1-2-LR/historical/r1i1p1f1/Amon/pr/gn/v20190710/pr_Amon_MPI-ESM1-2-LR_historical_r1i1p1f1_gn_199001-200912.nc",
+    "http://esgf3.dkrz.de/thredds/dodsC/cmip6/CMIP/MPI-M/MPI-ESM1-2-LR/historical/r1i1p1f1/Amon/pr/gn/v20190710/pr_Amon_MPI-ESM1-2-LR_historical_r1i1p1f1_gn_201001-201412.nc",
+]
+
+# ========= 3) دالة ترجع سلسلة زمنية للمحطة (شهرية) =========
+def series_for_station(urls, lat, lon):
+    ser_list = []
+    for url in urls:
+        print("Processing:", url.split("/")[-1])
+        ds = xr.open_dataset(url)              # قراءة عن بعد عبر OPeNDAP
+        pt = ds.sel(lat=lat, lon=lon, method="nearest")
+        pr = pt["pr"]                          # kg m-2 s-1
+        pr_mm_day = pr * 86400.0               # تحويل إلى mm/day
+        ser_list.append(pr_mm_day.to_series())
+    full = pd.concat(ser_list)
+    full = full[~full.index.duplicated()].sort_index()
+    return full
+
+# ========= 4) استخراج السلاسل لكل محطة =========
+yazd_series   = series_for_station(historical_urls, stations["Yazd_e_Now"]["lat"], stations["Yazd_e_Now"]["lon"])
+hamed_series  = series_for_station(historical_urls, stations["Hamedieh"]["lat"],   stations["Hamedieh"]["lon"])
+amara_series  = series_for_station(historical_urls, stations["Amara"]["lat"],      stations["Amara"]["lon"])
+
+# لو بيانات المحطات تبدأ من 1960 مثلاً، نقص السلاسل لنفس الفترة
+start, end = "1960-01-01", "2014-12-31"
+yazd_series   = yazd_series.loc[start:end]
+hamed_series  = hamed_series.loc[start:end]
+amara_series  = amara_series.loc[start:end]
+
+# ========= 5) تجميع سنوي ليزده والحميدية =========
+# للمطر عادةً نستخدم "المجموع السنوي"
+yazd_annual  = yazd_series.resample("YS").sum()     # YS = Year Start
+hamed_annual = hamed_series.resample("YS").sum()
+
+# ========= 6) تجهيز جداول الإخراج =========
+# جدول سنوي ليزده والحميدية
+df_annual = pd.DataFrame({
+    "Yazd_e_Now_pr_mm": yazd_annual,
+    "Hamedieh_pr_mm":   hamed_annual,
+})
+
+# جدول شهري للعمارة
+df_amara_monthly = pd.DataFrame({
+    "Amara_pr_mm_day": amara_series
+})
+
+# حفظ إلى ملفات CSV
+df_annual.to_csv("cmip6_MPI_ESM1-2-LR_pr_historical_Yazd_Hamedieh_annual.csv")
+df_amara_monthly.to_csv("cmip6_MPI_ESM1-2-LR_pr_historical_Amara_monthly.csv")
+
+print(df_annual.head())
+print(df_amara_monthly.head())
